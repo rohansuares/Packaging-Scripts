@@ -1,0 +1,95 @@
+This script will uninstall both Dell SupportAssist OS Recovery Plug-in + Dell SupportAssist Remediation
+
+Detetction:
+
+$RegPaths = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+)
+ 
+# Targets both the OS Recovery Plugin and the underlying Remediation/System Repair agent
+$TargetPatterns = @(
+    "*Dell SupportAssist OS Recovery*",
+    "*Dell SupportAssist Remediation*"
+)
+ 
+$InstalledApps = Get-ItemProperty -Path $RegPaths -ErrorAction SilentlyContinue | Where-Object {
+    $Name = $_.DisplayName
+    if ($Name) {
+        ($TargetPatterns | Where-Object { $Name -like $_ }).Count -gt 0
+    }
+}
+ 
+if ($InstalledApps) {
+    $FoundList = ($InstalledApps.DisplayName) -join ", "
+    Write-Output "Detected: $FoundList"
+    exit 1
+} else {
+    Write-Output "Compliant: No Dell SupportAssist OS Recovery components found."
+    exit 0
+}
+
+=========================================================================================================================================================
+
+Remediation:
+
+$RegPaths = @(
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+    "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
+)
+ 
+$TargetPatterns = @(
+    "*Dell SupportAssist OS Recovery*",
+    "*Dell SupportAssist Remediation*"
+)
+ 
+$InstalledApps = Get-ItemProperty -Path $RegPaths -ErrorAction SilentlyContinue | Where-Object {
+    $Name = $_.DisplayName
+    if ($Name) {
+        ($TargetPatterns | Where-Object { $Name -like $_ }).Count -gt 0
+    }
+}
+ 
+$ExitCode = 0
+ 
+foreach ($App in $InstalledApps) {
+    $DisplayName = $App.DisplayName
+    $UninstallString = $App.UninstallString
+    Write-Output "Attempting removal of: $DisplayName"
+ 
+    try {
+        # Case 1: Standard MSI or MsiExec /I{GUID} string
+        if ($UninstallString -match '\{[A-F0-9]{8}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{4}-[A-F0-9]{12}\}' -and $UninstallString -match 'msiexec') {
+            $Guid = $Matches[0]
+            $Proc = Start-Process -FilePath "msiexec.exe" -ArgumentList "/x $Guid /qn /norestart" -Wait -PassThru
+            if ($Proc.ExitCode -notin @(0, 3010)) {
+                Write-Warning "MSI uninstall for $DisplayName returned exit code $($Proc.ExitCode)"
+                $ExitCode = 1
+            }
+        }
+        # Case 2: EXE-based uninstaller (e.g., DellSupportAssistRemediationServiceInstaller.exe)
+        elseif ($UninstallString -match '^"([^"]+)"\s*(.*)$') {
+            $ExePath = $Matches[1]
+            $ExistingArgs = $Matches[2]
+            if (Test-Path $ExePath) {
+                $Arguments = "$ExistingArgs /quiet /norestart".Trim()
+                $Proc = Start-Process -FilePath $ExePath -ArgumentList $Arguments -Wait -PassThru
+                if ($Proc.ExitCode -notin @(0, 3010)) {
+                    Write-Warning "EXE uninstall for $DisplayName returned exit code $($Proc.ExitCode)"
+                    $ExitCode = 1
+                }
+            }
+        }
+    } catch {
+        Write-Error "Failed to uninstall ${DisplayName}: $_"
+        $ExitCode = 1
+    }
+}
+ 
+# Optional: Clean up leftover System Repair snapshot folders to reclaim disk space
+$SnapshotPath = "C:\ProgramData\Dell\SARemediation\SystemRepair\SnapShots"
+if (Test-Path $SnapshotPath) {
+    Remove-Item -Path "$SnapshotPath\*" -Recurse -Force -ErrorAction SilentlyContinue
+}
+ 
+exit $ExitCode
